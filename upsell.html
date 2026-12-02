@@ -195,6 +195,7 @@
       </select>
       <button class="btn btn-track btn-sm" onclick="trackAll()">🔄 ОНОВИТИ ТТН</button>
     </div>
+    <div class="ups-window-note" style="font-size:12px;color:var(--muted);padding:0 0 10px;"></div>
     <div class="table-wrap">
       <table>
         <thead>
@@ -235,6 +236,7 @@
         <option value="Товар">Товар</option>
       </select>
     </div>
+    <div class="ups-window-note" style="font-size:12px;color:var(--muted);padding:0 0 10px;"></div>
     <div class="stats-grid" id="total-stats"></div>
     <div id="managers-list"></div>
   </div>
@@ -266,7 +268,8 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import {
   getFirestore, collection, doc, onSnapshot,
-  addDoc, updateDoc, deleteDoc, setDoc, getDocs, serverTimestamp
+  addDoc, updateDoc, deleteDoc, setDoc, getDocs, serverTimestamp,
+  query, where, orderBy, limit
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
 // ---- FIREBASE INIT ----
@@ -336,17 +339,90 @@ function setSyncStatus(state, msg) {
 }
 
 // ---- REAL-TIME LISTENERS ----
-// Orders listener
-onSnapshot(collection(db, 'orders'), snap => {
-  orders = snap.docs.map(d => ({ fireId: d.id, ...d.data() }));
+// Orders listener — apsell-quota-1202 (02.12.2026): НЕ вся колекція (≈7,5 тис. читань на кожне відкриття →
+// квота Firestore 50 тис./добу закінчувалась до обіду). Живий слухач — лише записи за останні UPS_WIN днів
+// (where date in [усі написання дати], пачками по 30); стара історія — тільки за кнопкою, з кешем у браузері на добу.
+const UPS_WIN = 14, UPS_HIST_KEY = 'apsell-hist-v1', UPS_HIST_TTL = 24 * 3600 * 1000;
+let upsLiveParts = [], upsLiveUnsubs = [], upsHist = null, upsHistAt = 0, upsWinDay = '';
+const upsPad = n => String(n).padStart(2, '0');
+function upsIso(d) { return `${d.getFullYear()}-${upsPad(d.getMonth()+1)}-${upsPad(d.getDate())}`; }
+function upsWindowStart() { const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - (UPS_WIN - 1)); return d; }
+function upsDateKeys() {
+  const out = [], d = upsWindowStart();
+  for (let i = 0; i < UPS_WIN; i++, d.setDate(d.getDate() + 1)) {
+    const dd = d.getDate(), mm = d.getMonth() + 1, yy = d.getFullYear();
+    for (const v of [`${upsPad(dd)}.${upsPad(mm)}.${yy}`, `${dd}.${upsPad(mm)}.${yy}`, `${upsPad(dd)}.${mm}.${yy}`, `${dd}.${mm}.${yy}`]) if (!out.includes(v)) out.push(v);
+  }
+  return out;
+}
+function upsOrderIso(o) {
+  const p = String(o.date || '').split('.');
+  if (p.length !== 3) return '';
+  const d = new Date(parseInt(p[2]), parseInt(p[1]) - 1, parseInt(p[0]));
+  return isNaN(d) ? '' : upsIso(d);
+}
+function upsMerge() {
+  const all = {};
+  const ws = upsIso(upsWindowStart());
+  if (upsHist) for (const [id, o] of Object.entries(upsHist)) { const iso = upsOrderIso(o); if (!iso || iso < ws) all[id] = { fireId: id, ...o }; }
+  for (const part of upsLiveParts) for (const o of part) all[o.fireId] = o;
+  orders = Object.values(all);
   orders.sort((a,b) => (b.timestamp?.seconds||0) - (a.timestamp?.seconds||0));
-  setSyncStatus('ok', '🟢 Синхронізовано');
-  renderOrders();
-  renderManagers();
-}, err => {
-  console.error('Firebase error:', err);
-  setSyncStatus('err', '🔴 Помилка: ' + err.code);
-});
+  upsRenderNote();
+  if (typeof window.renderOrders === 'function') window.renderOrders();
+  if (typeof window.renderManagers === 'function') window.renderManagers();
+}
+// НП-перевірка — лише записи живого вікна (історія з кешу може бути застарілою — не перезаписуємо нею статуси)
+function upsInWindow(o) { const iso = upsOrderIso(o); return !!iso && iso >= upsIso(upsWindowStart()); }
+function upsRenderNote() {
+  const hm = t => new Date(t).toLocaleString('uk-UA', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' });
+  const html = upsHist
+    ? `Показано: останні ${UPS_WIN} днів — наживо, старіші — історія на ${hm(upsHistAt)}. <a href="#" onclick="upsLoadHistory(true);return false;">Оновити історію</a>`
+    : `Показано записи за останні ${UPS_WIN} днів (економія квоти бази). Для старішого періоду — <a href="#" onclick="upsLoadHistory(false);return false;">завантажити всю історію</a>.`;
+  document.querySelectorAll('.ups-window-note').forEach(el => { el.innerHTML = html; });
+}
+function upsSubscribe() {
+  upsLiveUnsubs.forEach(u => { try { u(); } catch(e) {} });
+  upsLiveUnsubs = []; upsLiveParts = [];
+  upsWinDay = upsIso(new Date());
+  const keys = upsDateKeys();
+  for (let i = 0, n = 0; i < keys.length; i += 30, n++) {
+    const idx = n;
+    upsLiveParts[idx] = [];
+    upsLiveUnsubs.push(onSnapshot(query(collection(db, 'orders'), where('date', 'in', keys.slice(i, i + 30))), snap => {
+      upsLiveParts[idx] = snap.docs.map(d => ({ fireId: d.id, ...d.data() }));
+      setSyncStatus('ok', '🟢 Синхронізовано');
+      upsMerge();
+    }, err => {
+      console.error('Firebase error:', err);
+      setSyncStatus('err', '🔴 Помилка: ' + err.code + (err.code === 'resource-exhausted' ? ' (квота бази на сьогодні вичерпана — до 10:00)' : ''));
+    }));
+  }
+}
+// історія (уся колекція) — лише за запитом; кеш у localStorage на добу; force — перечитати
+window.upsLoadHistory = async function(force) {
+  try {
+    if (!force) {
+      const c = JSON.parse(localStorage.getItem(UPS_HIST_KEY) || 'null');
+      if (c && c.docs && Date.now() - c.at < UPS_HIST_TTL) { upsHist = c.docs; upsHistAt = c.at; upsMerge(); return; }
+    }
+    toast('Завантажую історію…');
+    const snap = await getDocs(collection(db, 'orders'));
+    const docs = {};
+    snap.docs.forEach(d => { const o = d.data(); if (o.timestamp?.seconds) o.timestamp = { seconds: o.timestamp.seconds }; docs[d.id] = o; });
+    upsHist = docs; upsHistAt = Date.now();
+    try { localStorage.setItem(UPS_HIST_KEY, JSON.stringify({ at: upsHistAt, docs })); } catch(e) {}
+    upsMerge();
+    toast('Історію завантажено ✓');
+  } catch(e) {
+    toast('⚠️ Історія не завантажилась' + (e && e.code === 'resource-exhausted' ? ': квота бази вичерпана до 10:00' : ''));
+  }
+};
+// кеш історії, якщо вже є і свіжий — підхоплюємо без читань
+try { const c = JSON.parse(localStorage.getItem(UPS_HIST_KEY) || 'null'); if (c && c.docs && Date.now() - c.at < UPS_HIST_TTL) { upsHist = c.docs; upsHistAt = c.at; } } catch(e) {}
+upsSubscribe();
+// північ — вікно зсувається: перепідписуємось
+setInterval(() => { if (upsIso(new Date()) !== upsWinDay) upsSubscribe(); }, 5 * 60 * 1000);
 
 // Managers listener
 onSnapshot(doc(db, 'config', 'managers'), snap => {
@@ -367,7 +443,8 @@ onSnapshot(doc(db, 'kpi_config', 'salary_pct'), snap => {
 
 // Deleted (auto-removed) upsells listener — журнал видалень з пайплайна
 let deletedUpsells = [];
-onSnapshot(collection(db, 'deleted_upsells'), snap => {
+// apsell-quota-1202: лише останні 200 видалень (а не вся колекція на кожне відкриття)
+onSnapshot(query(collection(db, 'deleted_upsells'), orderBy('deletedAt', 'desc'), limit(200)), snap => {
   deletedUpsells = snap.docs.map(d => ({ fireId: d.id, ...d.data() }));
   deletedUpsells.sort((a,b) => String(b.deletedAt||'').localeCompare(String(a.deletedAt||'')));
   renderDeleted();
@@ -729,7 +806,7 @@ function mapNPStatus(sc, current) {
 }
 
 window.trackAll = async function() {
-  const withTTN = orders.filter(o => o.ttn && o.ttn.trim() && o.status !== 'received' && o.status !== 'refused');
+  const withTTN = orders.filter(o => o.ttn && o.ttn.trim() && o.status !== 'received' && o.status !== 'refused' && upsInWindow(o));
   if(!withTTN.length) { toast('Немає ТТН для відстеження'); return; }
 
   const btn = document.querySelector('.btn-track');
@@ -999,7 +1076,7 @@ window.renderManagers = function renderManagers() {
 
 // ---- AUTO TRACK every 15 min ----
 async function autoTrack() {
-  const withTTN = orders.filter(o => o.ttn && o.status !== 'received' && o.status !== 'refused');
+  const withTTN = orders.filter(o => o.ttn && o.status !== 'received' && o.status !== 'refused' && upsInWindow(o));
   if(!withTTN.length) return;
   for(const o of withTTN) await trackTTN(o.fireId);
 }

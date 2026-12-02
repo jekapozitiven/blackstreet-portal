@@ -2157,6 +2157,8 @@ function upsellParseDate(s){
 }
 function upsellFilteredOrders(){
   const [start,end] = repGetDateRange();
+  // apsell-quota-1202: період старший за живе вікно 14 днів — догружаємо історію (один раз, кеш на добу)
+  if(window.upsEnsureHistory && (!start || (window.upsWindowStart && start < window.upsWindowStart()))) window.upsEnsureHistory();
   return upsellOrders.filter(o=>{
     const d = upsellParseDate(o.date);
     if(!d) return false;
@@ -2170,6 +2172,7 @@ function upsellFilteredOrders(){
 const FIN_UPSELL_DEFAULT_PCT = 20; // дефолт, якщо для менеджера не задано ставку в застосунку допродаж
 function upsellPct(name){ return (upsellManagerPcts && upsellManagerPcts[name]!=null) ? upsellManagerPcts[name] : FIN_UPSELL_DEFAULT_PCT; }
 function upsellStatsForMonth(year, month){
+  if(window.upsEnsureHistory) window.upsEnsureHistory(); // Фінанси — місяці старші за вікно 14 днів (apsell-quota-1202)
   const byManager = {};
   let totalReceived = 0, count = 0;
   const received = {count:0, amount:0}, refused = {count:0, amount:0}, inWork = {count:0, amount:0};
@@ -3172,7 +3175,7 @@ finSyncCustomCatsFromCloud();
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import { getDatabase, ref, set, get, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
-  import { getFirestore, collection, doc as fsDoc, onSnapshot as onFsSnapshot } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  import { getFirestore, collection, doc as fsDoc, onSnapshot as onFsSnapshot, query as fsQuery, where as fsWhere, getDocs as fsGetDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
   const firebaseConfig = {
     apiKey: "AIzaSyAKBZifq8tmsJ75DL1Y6QiAY942TFcZuKk",
     authDomain: "owner-portal-1649e.firebaseapp.com",
@@ -3196,15 +3199,69 @@ finSyncCustomCatsFromCloud();
   };
   const upsellApp = initializeApp(upsellFirebaseConfig, "upsellApp");
   const upsellDb = getFirestore(upsellApp);
-  onFsSnapshot(collection(upsellDb, "orders"), (snap) => {
-    upsellOrders = snap.docs.map(d => d.data());
+  // apsell-quota-1202 (02.12.2026): НЕ вся колекція orders на кожне відкриття (≈7,5 тис. читань → квота 50 тис./добу
+  // закінчувалась до обіду). Наживо — лише останні UPS_WIN днів (where date in [...], пачками по 30); старіше — одним
+  // читанням, лише коли воно потрібне (Фінанси, період довший за 14 днів), з кешем у localStorage на добу.
+  const UPS_WIN = 14, UPS_HIST_KEY = "apsell-hist-portal-v1", UPS_HIST_TTL = 24 * 3600 * 1000;
+  let upsLiveParts = [], upsLiveUnsubs = [], upsHist = null, upsHistLoading = false, upsWinDay = "";
+  const upsPad = n => String(n).padStart(2, "0");
+  const upsIso = d => `${d.getFullYear()}-${upsPad(d.getMonth()+1)}-${upsPad(d.getDate())}`;
+  const upsWindowStart = () => { const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - (UPS_WIN - 1)); return d; };
+  function upsDateKeys(){
+    const out = [], d = upsWindowStart();
+    for(let i = 0; i < UPS_WIN; i++, d.setDate(d.getDate() + 1)){
+      const dd = d.getDate(), mm = d.getMonth() + 1, yy = d.getFullYear();
+      for(const v of [`${upsPad(dd)}.${upsPad(mm)}.${yy}`, `${dd}.${upsPad(mm)}.${yy}`, `${upsPad(dd)}.${mm}.${yy}`, `${dd}.${mm}.${yy}`]) if(!out.includes(v)) out.push(v);
+    }
+    return out;
+  }
+  function upsRerender(){
     if(document.getElementById("app-reports") && document.getElementById("app-reports").style.display !== "none" && repActiveTab==="stats"){
       renderUpsellStats();
     }
     if(document.getElementById("app-finance") && document.getElementById("app-finance").style.display !== "none"){
       finRenderAll();
     }
-  }, (err) => console.warn("Upsell Firestore error:", err));
+  }
+  function upsMerge(){
+    const all = {}, ws = upsWindowStart();
+    if(upsHist) for(const [id, o] of Object.entries(upsHist)){ const d = upsellParseDate(o.date); if(!d || d < ws) all[id] = o; }
+    for(const part of upsLiveParts) for(const [id, o] of part) all[id] = o;
+    upsellOrders = Object.values(all);
+    upsRerender();
+  }
+  function upsSubscribe(){
+    upsLiveUnsubs.forEach(u => { try { u(); } catch(e) {} });
+    upsLiveUnsubs = []; upsLiveParts = [];
+    upsWinDay = upsIso(new Date());
+    const keys = upsDateKeys();
+    for(let i = 0, n = 0; i < keys.length; i += 30, n++){
+      const idx = n; upsLiveParts[idx] = [];
+      upsLiveUnsubs.push(onFsSnapshot(fsQuery(collection(upsellDb, "orders"), fsWhere("date", "in", keys.slice(i, i + 30))), (snap) => {
+        upsLiveParts[idx] = snap.docs.map(d => [d.id, d.data()]);
+        upsMerge();
+      }, (err) => console.warn("Upsell Firestore error:", err)));
+    }
+  }
+  // старіше за вікно: викликають upsellFilteredOrders (період довший за 14 днів) і «Фінанси»
+  window.upsEnsureHistory = function(){
+    if(upsHist || upsHistLoading) return;
+    try {
+      const c = JSON.parse(localStorage.getItem(UPS_HIST_KEY) || "null");
+      if(c && c.docs && Date.now() - c.at < UPS_HIST_TTL){ upsHist = c.docs; setTimeout(upsMerge, 0); return; }
+    } catch(e) {}
+    upsHistLoading = true;
+    fsGetDocs(collection(upsellDb, "orders")).then((snap) => {
+      const docs = {};
+      snap.docs.forEach(d => { const o = d.data(); if(o.timestamp && o.timestamp.seconds) o.timestamp = { seconds: o.timestamp.seconds }; docs[d.id] = o; });
+      upsHist = docs;
+      try { localStorage.setItem(UPS_HIST_KEY, JSON.stringify({ at: Date.now(), docs })); } catch(e) {}
+      upsMerge();
+    }).catch((err) => console.warn("Upsell history error:", err)).finally(() => { upsHistLoading = false; });
+  };
+  window.upsWindowStart = upsWindowStart;
+  upsSubscribe();
+  setInterval(() => { if(upsIso(new Date()) !== upsWinDay) upsSubscribe(); }, 5 * 60 * 1000);
 
   // ставки ЗП менеджерів (20%/22% і т.д.) — беремо ті самі, що в застосунку допродаж
   onFsSnapshot(fsDoc(upsellDb, "kpi_config", "salary_pct"), (snap) => {
