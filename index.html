@@ -2158,7 +2158,8 @@ function upsellParseDate(s){
 function upsellFilteredOrders(){
   const [start,end] = repGetDateRange();
   // apsell-quota-1202: період старший за живе вікно 14 днів — догружаємо історію (один раз, кеш на добу)
-  if(window.upsEnsureHistory && (!start || (window.upsWindowStart && start < window.upsWindowStart()))) window.upsEnsureHistory();
+  // Б5: «весь час» (без початку) історію сам не вантажить — лише період старший за вікно
+  if(window.upsEnsureHistory && start && window.upsWindowStart && start < window.upsWindowStart()) window.upsEnsureHistory();
   return upsellOrders.filter(o=>{
     const d = upsellParseDate(o.date);
     if(!d) return false;
@@ -3204,7 +3205,8 @@ finSyncCustomCatsFromCloud();
   // читанням, лише коли воно потрібне (Фінанси, період довший за 14 днів), з кешем у localStorage на добу.
   // ревью Богдана (Б1, П1, П2): кеш історії ОДИН з застосунком КЦ (apsell-hist-v2), лише записи старші за вікно, 3 год;
   // при завантаженій історії — живий слухач на не фінальні (status in [new, transit]); помилка — пауза 10 хв і надпис.
-  const UPS_WIN = 14, UPS_HIST_KEY = "apsell-hist-v2", UPS_HIST_TTL = 3 * 3600 * 1000;
+  // ревью 3: Б5 — 24 год; Б4 — у кеші ws, пропущені дні дочитуються
+  const UPS_WIN = 14, UPS_HIST_KEY = "apsell-hist-v2", UPS_HIST_TTL = 24 * 3600 * 1000;
   let upsLiveParts = [], upsLiveUnsubs = [], upsHist = null, upsHistAt = 0, upsHistLoading = false, upsWinDay = "", upsHistErrAt = 0, upsHistErr = "", upsOpenUnsub = null;
   try { localStorage.removeItem("apsell-hist-portal-v1"); localStorage.removeItem("apsell-hist-v1"); } catch(e) {}
   const upsClean = (o) => { if(o && o.timestamp && o.timestamp.seconds) o.timestamp = { seconds: o.timestamp.seconds }; return o; };
@@ -3212,7 +3214,7 @@ finSyncCustomCatsFromCloud();
     if(!upsHist) return;
     const ws = upsWindowStart(), docs = {};
     for(const [id, o] of Object.entries(upsHist)){ const d = upsellParseDate(o.date); if(!d || d < ws) docs[id] = o; }
-    try { localStorage.setItem(UPS_HIST_KEY, JSON.stringify({ at: upsHistAt, docs })); }
+    try { localStorage.setItem(UPS_HIST_KEY, JSON.stringify({ at: upsHistAt, ws: upsIso(ws), docs })); }
     catch(e){ try { localStorage.removeItem(UPS_HIST_KEY); } catch(e2) {} console.warn("apsell: кеш історії не вміщується в браузер", e); }
   }
   function upsWatchOpen(){
@@ -3231,6 +3233,24 @@ finSyncCustomCatsFromCloud();
       });
       if(ch){ upsHistSave(); upsMerge(); }
     }, (err) => console.warn("Upsell open-status error:", err));
+  }
+  // Б4: дні між початком вікна в кеші і поточним — дочитати одним запитом
+  async function upsFillGap(cachedWs){
+    const ws = upsIso(upsWindowStart());
+    if(!upsHist || !cachedWs || cachedWs >= ws) return;
+    const keys = [], d = new Date((cachedWs < "2000" ? ws : cachedWs) + "T12:00:00");
+    if(cachedWs < "2000") d.setDate(d.getDate() - 1);
+    for(let i = 0; i < 60 && upsIso(d) < ws; i++, d.setDate(d.getDate() + 1)){
+      const dd = d.getDate(), mm = d.getMonth() + 1, yy = d.getFullYear();
+      for(const v of [`${upsPad(dd)}.${upsPad(mm)}.${yy}`, `${dd}.${upsPad(mm)}.${yy}`, `${upsPad(dd)}.${mm}.${yy}`, `${dd}.${mm}.${yy}`]) if(!keys.includes(v)) keys.push(v);
+    }
+    try {
+      for(let i = 0; i < keys.length; i += 30){
+        const snap = await fsGetDocs(fsQuery(collection(upsellDb, "orders"), fsWhere("date", "in", keys.slice(i, i + 30))));
+        snap.docs.forEach((x) => { upsHist[x.id] = upsClean(x.data()); });
+      }
+      upsHistSave(); upsMerge();
+    } catch(e) { console.warn("apsell: пропущені дні не дочитані", e); }
   }
   function upsHistNote(){
     const txt = upsHistErr ? `⚠️ Історія допродажів (старше ${UPS_WIN} днів) не завантажилась: ${upsHistErr}. Підсумки за довший період неповні. Повтор о ${new Date(upsHistErrAt + 600000).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" })}.` : "";
@@ -3264,6 +3284,12 @@ finSyncCustomCatsFromCloud();
     const all = {}, ws = upsWindowStart();
     if(upsHist) for(const [id, o] of Object.entries(upsHist)){ const d = upsellParseDate(o.date); if(!d || d < ws) all[id] = o; }
     for(const part of upsLiveParts) for(const [id, o] of part) all[id] = o;
+    // Б4: документи живого вікна — і в історію (у пам'яті); видалені з вікна — прибрати
+    if(upsHist){
+      const live = new Set();
+      for(const part of upsLiveParts) for(const [id, o] of part){ live.add(id); upsHist[id] = o; }
+      for(const [id, o] of Object.entries(upsHist)){ const d = upsellParseDate(o.date); if(d && d >= ws && !live.has(id)) delete upsHist[id]; }
+    }
     upsellOrders = Object.values(all);
     upsRerender();
   }
@@ -3285,7 +3311,7 @@ finSyncCustomCatsFromCloud();
     if(upsHist || upsHistLoading || Date.now() < upsHistErrAt + 600000) return;
     try {
       const c = JSON.parse(localStorage.getItem(UPS_HIST_KEY) || "null");
-      if(c && c.docs && Date.now() - c.at < UPS_HIST_TTL){ upsHist = c.docs; upsHistAt = c.at; upsWatchOpen(); setTimeout(upsMerge, 0); return; }
+      if(c && c.docs && Date.now() - c.at < UPS_HIST_TTL){ upsHist = c.docs; upsHistAt = c.at; upsWatchOpen(); setTimeout(upsMerge, 0); upsFillGap(c.ws || "0000-00-00"); return; }
     } catch(e) {}
     upsHistLoading = true;
     fsGetDocs(collection(upsellDb, "orders")).then((snap) => {
