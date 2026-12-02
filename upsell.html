@@ -266,11 +266,14 @@
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-import {
+// upsell-switch-1202: допродажі — Firestore або наш сервер (ups-api.js: ті самі функції; джерело — UPS_DEFAULT / ?source=)
+import * as FSDK from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+import { upsellDb } from "./ups-api.js";
+const {
   getFirestore, collection, doc, onSnapshot,
-  addDoc, updateDoc as fsUpdateDoc, deleteDoc as fsDeleteDoc, setDoc, getDocs, getDoc, serverTimestamp,
+  addDoc, updateDoc: fsUpdateDoc, deleteDoc: fsDeleteDoc, setDoc, getDocs, getDoc, serverTimestamp,
   query, where, orderBy, limit
-} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+} = upsellDb(FSDK);
 
 // ---- FIREBASE INIT ----
 const firebaseConfig = {
