@@ -287,6 +287,12 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 
+// ---- ЕКРАНУВАННЯ (ревью П5, 03.12.2026): поля записів (менеджер, телефон, ТТН, товар, причина…) у HTML — лише через esc;
+// id у onclick — лише [A-Za-z0-9_-] (idA); імена менеджерів в onclick — через data-атрибут.
+const esc = (v) => String(v ?? '').replace(/[&<>"'`]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));
+const idA = (v) => String(v ?? '').replace(/[^A-Za-z0-9_-]/g, '');
+window.esc = esc;
+
 // ---- STATE ----
 let orders = [];
 let managers = ['Марина', 'Софія', 'Поліна'];
@@ -549,12 +555,12 @@ window.renderDeleted = function() {
   empty.style.display='none';
   const fmtDate = s => { if(!s) return '—'; const d=new Date(s); return isNaN(d)? String(s).slice(0,16).replace('T',' ') : d.toLocaleString('uk-UA',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}); };
   tb.innerHTML = rows.map(o => `<tr>
-    <td>${fmtDate(o.deletedAt)}</td>
-    <td><b>${o.mydropOrderId||'—'}</b></td>
-    <td>${o.phone||'—'}</td>
-    <td>${o.ttn||'—'}</td>
-    <td>${o.amount!=null?o.amount+' грн':'—'}</td>
-    <td>${o.reason||'—'}</td>
+    <td>${esc(fmtDate(o.deletedAt))}</td>
+    <td><b>${esc(o.mydropOrderId||'—')}</b></td>
+    <td>${esc(o.phone||'—')}</td>
+    <td>${esc(o.ttn||'—')}</td>
+    <td>${o.amount!=null?esc(o.amount)+' грн':'—'}</td>
+    <td>${esc(o.reason||'—')}</td>
   </tr>`).join('');
 }
 
@@ -580,18 +586,18 @@ window.switchTab = function(id) {
 // ---- MANAGERS ----
 function renderManagerSelects() {
   const opts = ['<option value="">— Виберіть —</option>',
-    ...managers.map(m => `<option>${m}</option>`)].join('');
+    ...managers.map(m => `<option>${esc(m)}</option>`)].join('');
   document.getElementById('f-manager').innerHTML = opts;
   document.getElementById('filter-manager').innerHTML =
-    '<option value="">Всі менеджери</option>' + managers.map(m=>`<option>${m}</option>`).join('');
+    '<option value="">Всі менеджери</option>' + managers.map(m=>`<option>${esc(m)}</option>`).join('');
   renderManagerChips();
 }
 
 function renderManagerChips() {
   document.getElementById('manager-list').innerHTML = managers.map(m =>
     `<div style="background:var(--surface2);border:1px solid var(--border);padding:6px 12px;border-radius:20px;font-size:13px;display:flex;align-items:center;gap:8px;">
-      ${m}
-      <span onclick="removeManager('${m}')" style="cursor:pointer;color:var(--red);font-size:16px;line-height:1;">×</span>
+      ${esc(m)}
+      <span data-m="${esc(m)}" onclick="removeManager(this.dataset.m)" style="cursor:pointer;color:var(--red);font-size:16px;line-height:1;">×</span>
     </div>`
   ).join('');
 }
@@ -715,29 +721,29 @@ window.renderOrders = function renderOrders(resetPage) {
   tbody.innerHTML = pageItems.map((o, i) => `
     <tr>
       <td style="color:var(--muted);font-size:12px;">${start + i + 1}</td>
-      <td><strong>${o.manager}</strong></td>
-      <td style="color:var(--muted);font-size:12px;">${o.date}</td>
-      <td style="font-family:monospace;font-size:12px;">${o.phone || '—'}</td>
-      <td id="ttn-cell-${o.fireId}">
+      <td><strong>${esc(o.manager)}</strong></td>
+      <td style="color:var(--muted);font-size:12px;">${esc(o.date)}</td>
+      <td style="font-family:monospace;font-size:12px;">${esc(o.phone || '—')}</td>
+      <td id="ttn-cell-${idA(o.fireId)}">
         ${o.ttn
-          ? `<span style="font-family:monospace;font-size:12px;cursor:pointer;border-bottom:1px dashed #444;" onclick="editTTN('${o.fireId}')" title="Клікніть щоб змінити">${o.ttn}</span>
-             <button class="btn btn-track btn-sm" style="margin-left:6px;" onclick="trackTTN('${o.fireId}')">🔄</button>`
-          : `<span style="color:var(--accent2);cursor:pointer;border:1px dashed #2a5a3a;border-radius:6px;padding:4px 10px;font-size:12px;" onclick="editTTN('${o.fireId}')" title="Клікніть щоб додати ТТН">+ Додати ТТН</span>`
+          ? `<span style="font-family:monospace;font-size:12px;cursor:pointer;border-bottom:1px dashed #444;" onclick="editTTN('${idA(o.fireId)}')" title="Клікніть щоб змінити">${esc(o.ttn)}</span>
+             <button class="btn btn-track btn-sm" style="margin-left:6px;" onclick="trackTTN('${idA(o.fireId)}')">🔄</button>`
+          : `<span style="color:var(--accent2);cursor:pointer;border:1px dashed #2a5a3a;border-radius:6px;padding:4px 10px;font-size:12px;" onclick="editTTN('${idA(o.fireId)}')" title="Клікніть щоб додати ТТН">+ Додати ТТН</span>`
         }
       </td>
-      <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${o.product || '—'}</td>
-      <td><span style="padding:3px 10px;border-radius:20px;font-size:11px;font-weight:600;background:${o.type==='Повітря'?'#1a2a4a':o.type==='Товар'?'#0a2a1a':'var(--surface2)'};color:${o.type==='Повітря'?'#6ab0ff':o.type==='Товар'?'var(--accent2)':'var(--muted)'};">${o.type||'—'}</span></td>
-      <td><strong style="color:var(--accent);">${o.amount.toLocaleString()} грн</strong></td>
-      <td><span class="badge ${statusClass[o.status]||'badge-new'}">${statusLabels[o.status]||o.status}</span></td>
+      <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(o.product || '—')}</td>
+      <td><span style="padding:3px 10px;border-radius:20px;font-size:11px;font-weight:600;background:${o.type==='Повітря'?'#1a2a4a':o.type==='Товар'?'#0a2a1a':'var(--surface2)'};color:${o.type==='Повітря'?'#6ab0ff':o.type==='Товар'?'var(--accent2)':'var(--muted)'};">${esc(o.type||'—')}</span></td>
+      <td><strong style="color:var(--accent);">${esc(Number(o.amount||0).toLocaleString())} грн</strong></td>
+      <td><span class="badge ${statusClass[o.status]||'badge-new'}">${statusLabels[o.status]||esc(o.status)}</span></td>
       <td>
-        <select onchange="changeStatus('${o.fireId}', this.value)" style="padding:4px 8px;font-size:11px;">
+        <select onchange="changeStatus('${idA(o.fireId)}', this.value)" style="padding:4px 8px;font-size:11px;">
           <option value="new" ${o.status==='new'?'selected':''}>Нове</option>
           <option value="transit" ${o.status==='transit'?'selected':''}>В дорозі</option>
           <option value="received" ${o.status==='received'?'selected':''}>Отримано</option>
           <option value="refused" ${o.status==='refused'?'selected':''}>Відмова</option>
         </select>
-        <button class="btn btn-sm" style="background:var(--surface2);border:1px solid var(--border);margin-left:4px;" onclick="editOrder('${o.fireId}')">✏️</button>
-        <button class="btn btn-danger btn-sm" style="margin-left:4px;" onclick="deleteOrder('${o.fireId}')">✕</button>
+        <button class="btn btn-sm" style="background:var(--surface2);border:1px solid var(--border);margin-left:4px;" onclick="editOrder('${idA(o.fireId)}')">✏️</button>
+        <button class="btn btn-danger btn-sm" style="margin-left:4px;" onclick="deleteOrder('${idA(o.fireId)}')">✕</button>
       </td>
     </tr>
   `).join('');
@@ -789,7 +795,7 @@ window.editOrder = function(fireId) {
   if(!o) return;
   const old = document.getElementById('edit-modal');
   if(old) old.remove();
-  const managerOpts = managers.map(m => `<option ${m===o.manager?'selected':''}>${m}</option>`).join('');
+  const managerOpts = managers.map(m => `<option ${m===o.manager?'selected':''}>${esc(m)}</option>`).join('');
   const modal = document.createElement('div');
   modal.id = 'edit-modal';
   modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.8);display:flex;align-items:center;justify-content:center;z-index:999;';
@@ -798,14 +804,14 @@ window.editOrder = function(fireId) {
       <div style="font-family:'Unbounded',sans-serif;font-size:13px;font-weight:700;margin-bottom:20px;color:var(--accent);">РЕДАГУВАТИ ДОПРОДАЖУ</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
         <div class="form-group"><label>Менеджер</label><select id="e-manager">${managerOpts}</select></div>
-        <div class="form-group"><label>Сума (грн)</label><input type="number" id="e-amount" value="${o.amount}"></div>
-        <div class="form-group"><label>Телефон</label><input type="tel" id="e-phone" value="${o.phone||''}"></div>
-        <div class="form-group"><label>ТТН</label><input type="text" id="e-ttn" class="ttn-input" value="${o.ttn||''}"></div>
-        <div class="form-group" style="grid-column:1/-1;"><label>Товар / Коментар</label><input type="text" id="e-product" value="${o.product||''}"></div>
+        <div class="form-group"><label>Сума (грн)</label><input type="number" id="e-amount" value="${esc(o.amount)}"></div>
+        <div class="form-group"><label>Телефон</label><input type="tel" id="e-phone" value="${esc(o.phone||'')}"></div>
+        <div class="form-group"><label>ТТН</label><input type="text" id="e-ttn" class="ttn-input" value="${esc(o.ttn||'')}"></div>
+        <div class="form-group" style="grid-column:1/-1;"><label>Товар / Коментар</label><input type="text" id="e-product" value="${esc(o.product||'')}"></div>
         <div class="form-group"><label>Тип допродажі</label><select id="e-type"><option value="">—</option><option value="Повітря" ${o.type==='Повітря'?'selected':''}>Повітря</option><option value="Товар" ${o.type==='Товар'?'selected':''}>Товар</option></select></div>
       </div>
       <div style="display:flex;gap:10px;margin-top:20px;">
-        <button class="btn btn-primary" style="flex:1;" onclick="saveEdit('${fireId}')">ЗБЕРЕГТИ</button>
+        <button class="btn btn-primary" style="flex:1;" onclick="saveEdit('${idA(fireId)}')">ЗБЕРЕГТИ</button>
         <button class="btn" style="background:var(--surface2);border:1px solid var(--border);color:var(--text);" onclick="document.getElementById('edit-modal').remove()">СКАСУВАТИ</button>
       </div>
     </div>`;
@@ -837,10 +843,10 @@ window.editTTN = function(fireId) {
   const current = o?.ttn || '';
   cell.innerHTML = `
     <div style="display:flex;gap:4px;align-items:center;">
-      <input type="text" id="ttn-input-${fireId}" value="${current}" placeholder="Введіть ТТН"
+      <input type="text" id="ttn-input-${idA(fireId)}" value="${esc(current)}" placeholder="Введіть ТТН"
         style="width:150px;font-family:monospace;font-size:12px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px;color:var(--text);padding:5px 8px;outline:none;"
-        onkeydown="if(event.key==='Enter'){saveTTNInline('${fireId}')}else if(event.key==='Escape'){renderOrders()}" />
-      <button class="btn btn-track btn-sm" style="padding:5px 8px;" onclick="saveTTNInline('${fireId}')">✓</button>
+        onkeydown="if(event.key==='Enter'){saveTTNInline('${idA(fireId)}')}else if(event.key==='Escape'){renderOrders()}" />
+      <button class="btn btn-track btn-sm" style="padding:5px 8px;" onclick="saveTTNInline('${idA(fireId)}')">✓</button>
       <button class="btn btn-sm" style="padding:5px 8px;background:var(--surface2);color:var(--muted);" onclick="renderOrders()">✕</button>
     </div>`;
   const inp = document.getElementById('ttn-input-' + fireId);
