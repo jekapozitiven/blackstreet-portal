@@ -61,8 +61,15 @@ window.repRenderPayStats = async function(){
         if (ap){ var S = SELF[s] || (SELF[s] = { we: 0, kc: 0, na: 0 });
           if (c.self === 1 || c.self === "1") S.we++; else if (c.self === 0 || c.self === "0") S.kc++; else S.na++; }
         if (!ap && !nc) continue;                     // новий / недозвон / в роботі — у картки не входять
-        var isDep = (pay === "deposit") || (dn && nc);
-        var g = isDep ? G.deposit : (pay === "full" ? G.full : G.cod);
+        var inf = o.info || {};
+        var isDep = (pay === "deposit") || (+inf.dep > 0) || (dn && nc);
+        // full-pay-1202 (те же правила, что Workspace «Звіти»): повна = «Оплачено» SalesDrive АБО прапорець fullPrepayAmount
+        // АБО передоплата МойДроп ≥ суми (сума > 0); задаток головніший. Пам'яті сервера портал не бачить — ТТН «відмова / повернення»
+        // береться з info.nps (stats.py 2026-12-03.2), «Продажа» головніша.
+        var ppv = +inf.pp || 0, tot = +inf.total || 0;
+        var isFull = !isDep && (pay === "full" || +inf.fpp > 0 || (ppv > 0 && tot > 0 && ppv >= tot - 1));
+        if (isFull && ap && !sold && !ref && ["102", "103", "105", "108"].indexOf(String(inf.nps || "")) >= 0) ref = 1;
+        var g = isDep ? G.deposit : (isFull ? G.full : G.cod);
         g.n++; g.ap += ap; g.sold += sold; g.ref += ref; if (isDep && ap) g.dep += dep;
       } }
   });
@@ -92,7 +99,7 @@ window.repRenderPayStats = async function(){
     repSelfCard(SELF, srcs) +
     '<div class="kpi"><div class="pay-head"><div><div class="kpi-lbl">Повернення</div><div class="kpi-val" style="color:var(--red)">' + fmt(rCount) + ' <span style="font-size:12px;color:var(--text-muted)">зак.</span></div></div></div><div class="pay-grid" style="margin-top:28px">' + cell(fmt(rSum) + ' ₴', 'сума повернень') + cell(rCount ? fmt(Math.round(rSum / rCount)) + ' ₴' : '—', 'середній чек') + cell('Google', 'джерело') + '</div></div>';
   var hint = document.getElementById("rep-paytype-hint");
-  if (hint) hint.textContent = "По обраних магазинах (статуси MyDrop). Апрув = апрув-статуси; «не апрув» = «Не учитываем»; забрали = продажа; «не забрали» = відмова; в дорозі = решта апрувнутих. Викуп від апрув = (апрув − не забрали) ÷ апрув («в дорозі» рахуються як забрані); по завершених = забрали ÷ (забрали + не забрали). Задаток — «завдаток» + сума, або слово «завдаток» і статус «Не учитываем». Повна оплата — поле «Оплачено» в SalesDrive, решта — накладений платіж. Повернення — з Google-таблиці (усі магазини).";
+  if (hint) hint.textContent = "По обраних магазинах (статуси MyDrop). Апрув = апрув-статуси; «не апрув» = «Не учитываем»; забрали = продажа; «не забрали» = відмова; в дорозі = решта апрувнутих. Викуп від апрув = (апрув − не забрали) ÷ апрув («в дорозі» рахуються як забрані); по завершених = забрали ÷ (забрали + не забрали). Задаток — «завдаток» + сума, або слово «завдаток» і статус «Не учитываем». Повна оплата — «Оплачено» в SalesDrive або передоплата МойДроп на всю суму (чи «повна передоплата»); не забрали — відмова або ТТН НП «відмова / повернення»; решта — накладений платіж. Повернення — з Google-таблиці (усі магазини).";
   // після першого завантаження даних магазинів — перемалювати основні картки (ЗП за допродажі залежить від фільтра)
   if (repPayLoadedNew && !repPayAllSelected()){ repPayLoadedNew = false; setTimeout(function(){ try{ repRenderAll(); }catch(e){} }, 0); }
   repPayLoadedNew = false;
