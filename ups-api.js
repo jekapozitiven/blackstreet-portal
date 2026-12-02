@@ -79,7 +79,13 @@ function makeShim() {
     const a = qRead(); if (!a.length) return;
     const rest = [];
     for (let i = 0; i < a.length; i++) {
-      try { const { _r, ...op } = a[i]; void _r; const j = await api("POST", "", op); if (j.doc) put(j.doc); }
+      try {
+        const { _r, ...op } = a[i]; void _r;
+        const j = await api("POST", "", op);
+        // ревью 4 Б9: своя следующая правка той же записи в очереди (с той же старой версией) — на новую версию,
+        // иначе она получит 409 и (для «только статуса») молча пропадёт; чужие правки (другая версия) не трогаем
+        if (j.doc) { put(j.doc); for (let k = i + 1; k < a.length; k++) if (a[k].col === op.col && a[k].id === op.id && a[k].ver === op.ver) a[k] = { ...a[k], ver: j.doc.ver }; }
+      }
       catch (e) {
         // ревью Б7: отложенный «только статус» при 409 НЕ повторяем — запись уже изменили (НП/другой компьютер), свежее не затираем
         const statusOnly = a[i].op === "update" && a[i].fields && Object.keys(a[i].fields).length === 1 && "status" in a[i].fields;
