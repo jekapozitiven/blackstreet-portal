@@ -3175,7 +3175,10 @@ finSyncCustomCatsFromCloud();
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import { getDatabase, ref, set, get, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
-  import { getFirestore, collection, doc as fsDoc, onSnapshot as onFsSnapshot, query as fsQuery, where as fsWhere, getDocs as fsGetDocs, getDoc as fsGetDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  // upsell-switch-1202: допродажі — Firestore або наш сервер (ups-api.js: ті самі функції)
+  import * as FSDK from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  import { upsellDb as upsApi } from "./ups-api.js";
+  const { getFirestore, collection, doc: fsDoc, onSnapshot: onFsSnapshot, query: fsQuery, where: fsWhere, getDocs: fsGetDocs, getDoc: fsGetDoc } = upsApi(FSDK);
   const firebaseConfig = {
     apiKey: "AIzaSyAKBZifq8tmsJ75DL1Y6QiAY942TFcZuKk",
     authDomain: "owner-portal-1649e.firebaseapp.com",
