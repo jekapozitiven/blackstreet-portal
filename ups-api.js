@@ -3,7 +3,8 @@
 // getDocs, addDoc, updateDoc, deleteDoc, setDoc, serverTimestamp), поэтому в страницах меняется только импорт:
 //   import * as FSDK from ".../firebase-firestore.js";  import { upsellDb } from "./ups-api.js";
 //   const { getFirestore, collection, ... } = upsellDb(FSDK);
-// Источник: localStorage "ups-source" или ?source=server|firestore (запоминается); по умолчанию UPS_DEFAULT ниже.
+// Источник: UPS_DEFAULT ниже — главный; ?source=server|firestore действует только в этой вкладке до закрытия (sessionStorage,
+// ревью С10) — чтобы ссылка не переключила компьютер навсегда и откат UPS_DEFAULT работал на всех.
 //  - чтение: окно дат/коллекция одним запросом, дальше опрос «изменения после rev» раз в UPS_POLL_MS (вместо onSnapshot);
 //  - запись: сразу на сервер; сервер недоступен — в очередь localStorage "ups-queue-v1" (видна на странице), повтор раз в 15 с;
 //    у новых записей id создаётся в браузере, поэтому правки записи из очереди не теряются;
@@ -16,9 +17,10 @@ const UPS_POLL_MS = 10000, QKEY = "ups-queue-v1", TKEY = "ups-token", SKEY = "up
 
 export function upsSource() {
   try {
+    try { localStorage.removeItem(SKEY); } catch (e) { /* старый постоянный выбор (до ревью С10) — убираем */ }
     const q = new URLSearchParams(location.search).get("source");
-    if (q === "server" || q === "firestore") localStorage.setItem(SKEY, q);
-    const s = localStorage.getItem(SKEY);
+    if (q === "server" || q === "firestore") sessionStorage.setItem(SKEY, q);
+    const s = sessionStorage.getItem(SKEY);
     return s === "server" || s === "firestore" ? s : UPS_DEFAULT;
   } catch (e) { return UPS_DEFAULT; }
 }
@@ -39,18 +41,21 @@ function makeShim() {
   const put = (d) => { (cache[d.col] ??= {})[d.id] = { data: d.data, ver: d.ver, deleted: !!d.deleted }; };
   const newId = () => { const a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", b = crypto.getRandomValues(new Uint8Array(20)); return Array.from(b, (x) => a[x % 62]).join(""); };
 
+  // ревью С11: один запрос токена на все одновременные запросы; отказ — не спрашиваем снова до перезагрузки
+  let asked = false;
   function token() {
     let t = localStorage.getItem(TKEY) || "";
-    if (!/^ups_[0-9a-f]{48}$/.test(t)) {
+    if (!/^ups_[0-9a-f]{48}$/.test(t) && !asked) {
+      asked = true;
       t = (prompt("Доступ до допродажів на сервері: введіть токен цього комп'ютера (видає власник)") || "").trim();
-      if (/^ups_[0-9a-f]{48}$/.test(t)) localStorage.setItem(TKEY, t);
+      if (/^ups_[0-9a-f]{48}$/.test(t)) { localStorage.setItem(TKEY, t); asked = false; }
     }
-    return t;
+    return /^ups_[0-9a-f]{48}$/.test(t) ? t : "";
   }
   async function api(method, q, body) {
     const r = await fetch(UPS_API + (q || ""), { method, headers: { "X-Upsell-Token": token(), ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
     const j = await r.json().catch(() => ({}));
-    if (r.status === 401) { localStorage.removeItem(TKEY); }
+    if (r.status === 401 && localStorage.getItem(TKEY)) { localStorage.removeItem(TKEY); asked = false; } // токен отозван — спросить заново один раз
     if (!r.ok) { const e = new Error(j.error || `HTTP ${r.status}`); e.status = r.status; e.code = r.status === 401 ? "permission-denied" : r.status === 409 ? "aborted" : "unavailable"; e.body = j; throw e; }
     return j;
   }
@@ -76,6 +81,9 @@ function makeShim() {
     for (let i = 0; i < a.length; i++) {
       try { const { _r, ...op } = a[i]; void _r; const j = await api("POST", "", op); if (j.doc) put(j.doc); }
       catch (e) {
+        // ревью Б7: отложенный «только статус» при 409 НЕ повторяем — запись уже изменили (НП/другой компьютер), свежее не затираем
+        const statusOnly = a[i].op === "update" && a[i].fields && Object.keys(a[i].fields).length === 1 && "status" in a[i].fields;
+        if (e.status === 409 && statusOnly) { console.warn("ups queue: статус не записан — запись уже изменена", a[i].id); continue; }
         if (e.status === 409 && a[i].ver && !a[i]._r) { const cur = e.body && e.body.current; if (cur && !cur.deleted) { a[i] = { ...a[i], ver: cur.ver, _r: 1 }; i--; continue; } }
         if (e.status === 409 || e.status === 400 || e.status === 403) { console.warn("ups queue: отброшено", a[i], e.message); continue; }
         rest.push(...a.slice(i)); break;

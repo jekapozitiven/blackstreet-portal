@@ -1138,7 +1138,7 @@ window.renderManagers = function renderManagers() {
     <div class="stat-card" style="border-color:#2a2a00;">
       <div class="label">💵 % ЗП менеджеру</div>
       <div style="display:flex;align-items:center;gap:8px;margin-top:2px;">
-        <input type="number" value="${globalPct}" min="0" max="100" step="1"
+        <input type="number" value="${Number(globalPct)||0}" min="0" max="100" step="1"
           onchange="setGlobalPct(this.value)"
           style="width:84px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:#f0ff00;font-family:'Unbounded',sans-serif;font-weight:800;font-size:22px;padding:4px 10px;text-align:center;outline:none;" />
         <span style="color:var(--muted);font-size:18px;">%</span>
@@ -1148,7 +1148,7 @@ window.renderManagers = function renderManagers() {
     <div class="stat-card" style="border-color:#2a2a00;">
       <div class="label">💰 ЗП менеджеру</div>
       <div class="value" style="color:#f0ff00;">${Math.round(totalSalary).toLocaleString()} грн</div>
-      <div style="font-size:11px;color:var(--muted);margin-top:4px;">${globalPct}% із ${soldAmount.toLocaleString()} грн забраних</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:4px;">${Number(globalPct)||0}% із ${soldAmount.toLocaleString()} грн забраних</div>
     </div>
     <div class="stat-card" style="border-color:#0a3a1a;">
       ${netUnlocked ? `
