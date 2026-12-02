@@ -3175,7 +3175,7 @@ finSyncCustomCatsFromCloud();
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import { getDatabase, ref, set, get, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
-  import { getFirestore, collection, doc as fsDoc, onSnapshot as onFsSnapshot, query as fsQuery, where as fsWhere, getDocs as fsGetDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  import { getFirestore, collection, doc as fsDoc, onSnapshot as onFsSnapshot, query as fsQuery, where as fsWhere, getDocs as fsGetDocs, getDoc as fsGetDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
   const firebaseConfig = {
     apiKey: "AIzaSyAKBZifq8tmsJ75DL1Y6QiAY942TFcZuKk",
     authDomain: "owner-portal-1649e.firebaseapp.com",
@@ -3202,8 +3202,45 @@ finSyncCustomCatsFromCloud();
   // apsell-quota-1202 (02.12.2026): НЕ вся колекція orders на кожне відкриття (≈7,5 тис. читань → квота 50 тис./добу
   // закінчувалась до обіду). Наживо — лише останні UPS_WIN днів (where date in [...], пачками по 30); старіше — одним
   // читанням, лише коли воно потрібне (Фінанси, період довший за 14 днів), з кешем у localStorage на добу.
-  const UPS_WIN = 14, UPS_HIST_KEY = "apsell-hist-portal-v1", UPS_HIST_TTL = 24 * 3600 * 1000;
-  let upsLiveParts = [], upsLiveUnsubs = [], upsHist = null, upsHistLoading = false, upsWinDay = "";
+  // ревью Богдана (Б1, П1, П2): кеш історії ОДИН з застосунком КЦ (apsell-hist-v2), лише записи старші за вікно, 3 год;
+  // при завантаженій історії — живий слухач на не фінальні (status in [new, transit]); помилка — пауза 10 хв і надпис.
+  const UPS_WIN = 14, UPS_HIST_KEY = "apsell-hist-v2", UPS_HIST_TTL = 3 * 3600 * 1000;
+  let upsLiveParts = [], upsLiveUnsubs = [], upsHist = null, upsHistAt = 0, upsHistLoading = false, upsWinDay = "", upsHistErrAt = 0, upsHistErr = "", upsOpenUnsub = null;
+  try { localStorage.removeItem("apsell-hist-portal-v1"); localStorage.removeItem("apsell-hist-v1"); } catch(e) {}
+  const upsClean = (o) => { if(o && o.timestamp && o.timestamp.seconds) o.timestamp = { seconds: o.timestamp.seconds }; return o; };
+  function upsHistSave(){
+    if(!upsHist) return;
+    const ws = upsWindowStart(), docs = {};
+    for(const [id, o] of Object.entries(upsHist)){ const d = upsellParseDate(o.date); if(!d || d < ws) docs[id] = o; }
+    try { localStorage.setItem(UPS_HIST_KEY, JSON.stringify({ at: upsHistAt, docs })); }
+    catch(e){ try { localStorage.removeItem(UPS_HIST_KEY); } catch(e2) {} console.warn("apsell: кеш історії не вміщується в браузер", e); }
+  }
+  function upsWatchOpen(){
+    if(upsOpenUnsub || !upsHist) return;
+    upsOpenUnsub = onFsSnapshot(fsQuery(collection(upsellDb, "orders"), fsWhere("status", "in", ["new", "transit"])), (snap) => {
+      if(!upsHist) return;
+      const ws = upsWindowStart(); let ch = false;
+      snap.docChanges().forEach((c) => {
+        const id = c.doc.id;
+        if(c.type === "removed"){
+          if(id in upsHist) fsGetDoc(fsDoc(upsellDb, "orders", id)).then((s) => { if(s.exists()) upsHist[id] = upsClean(s.data()); else delete upsHist[id]; upsHistSave(); upsMerge(); }).catch(() => {});
+          return;
+        }
+        const o = upsClean(c.doc.data()), d = upsellParseDate(o.date);
+        if(d && d < ws){ upsHist[id] = o; ch = true; }
+      });
+      if(ch){ upsHistSave(); upsMerge(); }
+    }, (err) => console.warn("Upsell open-status error:", err));
+  }
+  function upsHistNote(){
+    const txt = upsHistErr ? `⚠️ Історія допродажів (старше ${UPS_WIN} днів) не завантажилась: ${upsHistErr}. Підсумки за довший період неповні. Повтор о ${new Date(upsHistErrAt + 600000).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" })}.` : "";
+    for(const anchor of ["upsell-kpis", "app-finance"]){
+      const a = document.getElementById(anchor); if(!a) continue;
+      let n = document.getElementById("ups-hist-note-" + anchor);
+      if(!n){ n = document.createElement("div"); n.id = "ups-hist-note-" + anchor; n.style.cssText = "color:#C2453B;font-size:12px;margin:6px 0"; anchor === "app-finance" ? a.prepend(n) : a.before(n); }
+      n.textContent = txt; n.style.display = txt ? "" : "none";
+    }
+  }
   const upsPad = n => String(n).padStart(2, "0");
   const upsIso = d => `${d.getFullYear()}-${upsPad(d.getMonth()+1)}-${upsPad(d.getDate())}`;
   const upsWindowStart = () => { const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - (UPS_WIN - 1)); return d; };
@@ -3245,19 +3282,19 @@ finSyncCustomCatsFromCloud();
   }
   // старіше за вікно: викликають upsellFilteredOrders (період довший за 14 днів) і «Фінанси»
   window.upsEnsureHistory = function(){
-    if(upsHist || upsHistLoading) return;
+    if(upsHist || upsHistLoading || Date.now() < upsHistErrAt + 600000) return;
     try {
       const c = JSON.parse(localStorage.getItem(UPS_HIST_KEY) || "null");
-      if(c && c.docs && Date.now() - c.at < UPS_HIST_TTL){ upsHist = c.docs; setTimeout(upsMerge, 0); return; }
+      if(c && c.docs && Date.now() - c.at < UPS_HIST_TTL){ upsHist = c.docs; upsHistAt = c.at; upsWatchOpen(); setTimeout(upsMerge, 0); return; }
     } catch(e) {}
     upsHistLoading = true;
     fsGetDocs(collection(upsellDb, "orders")).then((snap) => {
       const docs = {};
-      snap.docs.forEach(d => { const o = d.data(); if(o.timestamp && o.timestamp.seconds) o.timestamp = { seconds: o.timestamp.seconds }; docs[d.id] = o; });
-      upsHist = docs;
-      try { localStorage.setItem(UPS_HIST_KEY, JSON.stringify({ at: Date.now(), docs })); } catch(e) {}
+      snap.docs.forEach(d => { docs[d.id] = upsClean(d.data()); });
+      upsHist = docs; upsHistAt = Date.now(); upsHistErr = ""; upsHistErrAt = 0;
+      upsHistSave(); upsWatchOpen(); upsHistNote();
       upsMerge();
-    }).catch((err) => console.warn("Upsell history error:", err)).finally(() => { upsHistLoading = false; });
+    }).catch((err) => { console.warn("Upsell history error:", err); upsHistErrAt = Date.now(); upsHistErr = err && err.code === "resource-exhausted" ? "квота бази вичерпана до 10:00" : "помилка"; upsHistNote(); }).finally(() => { upsHistLoading = false; });
   };
   window.upsWindowStart = upsWindowStart;
   upsSubscribe();
