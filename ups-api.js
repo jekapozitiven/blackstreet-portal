@@ -11,7 +11,7 @@
 //  - каждая запись — с версией (ревью С2). Запись уже изменили: для статуса — не затираем (перечитываем);
 //    для правки полей/удаления/конфигов — перечитываем и повторяем один раз поверх свежей версии (как updateDoc Firestore);
 //  - доступ — токен устройства (выдаёт владелец), хранится в localStorage "ups-token".
-export const UPS_DEFAULT = "firestore";           // ← при переключении КЦ: "server"
+export const UPS_DEFAULT = "server";           // ← при переключении КЦ: "server"
 export const UPS_API = "https://5-222-43-145.sslip.io/api/upsell";
 const UPS_POLL_MS = 10000, QKEY = "ups-queue-v1", TKEY = "ups-token", SKEY = "ups-source";
 
