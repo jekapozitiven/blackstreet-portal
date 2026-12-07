@@ -1,0 +1,4 @@
+{
+ "_": "Сверка скриптов сервера с закрытым main без токена (scripts-main-b, Олег-2, 07.12). blob = git blob sha1 файла в main; обновлять тем же шагом, что REP_REQ_VER (скилл stats-py-pravka).",
+ "mydrop": { "blob": "062fd97a6d4ebdd509624fd24933958a1de3384a", "commit": "7542a5dee5b13e95165f0bda27c6a41d2079b8d2", "ver": "2026-12-07.3", "file": "stats.py" }
+}
